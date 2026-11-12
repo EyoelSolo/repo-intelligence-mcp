@@ -13,7 +13,23 @@ from app.data.records import DataRecord, normalize_payload
 
 MAX_RESPONSE_BYTES = 2_000_000
 MAX_RECORDS = 1_000
-SENSITIVE_QUERY_KEYS = {"access_token", "api_key", "apikey", "auth", "key", "password", "secret", "token"}
+SENSITIVE_QUERY_MARKERS = (
+    "api_key",
+    "apikey",
+    "auth",
+    "credential",
+    "password",
+    "secret",
+    "signature",
+    "token",
+)
+
+
+def _is_sensitive_query_key(key: str) -> bool:
+    """Catch common spelling variants of secret-bearing URL parameters."""
+    normalized = "".join(character for character in key.casefold() if character.isalnum())
+    return any("".join(character for character in marker if character.isalnum()) in normalized
+               for marker in SENSITIVE_QUERY_MARKERS)
 
 
 def _public_source_url(url: str) -> str:
@@ -23,10 +39,11 @@ def _public_source_url(url: str) -> str:
     if parts.port:
         host = f"{host}:{parts.port}"
     query = urlencode([
-        (key, "REDACTED" if key.casefold() in SENSITIVE_QUERY_KEYS else value)
+        (key, "REDACTED" if _is_sensitive_query_key(key) else value)
         for key, value in parse_qsl(parts.query, keep_blank_values=True)
     ])
-    return urlunsplit((parts.scheme, host, parts.path, query, parts.fragment))
+    # Fragments are not sent in HTTP requests and commonly carry OAuth tokens.
+    return urlunsplit((parts.scheme, host, parts.path, query, ""))
 
 
 class DataSourceError(RuntimeError):
