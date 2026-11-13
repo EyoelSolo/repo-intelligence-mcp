@@ -6,6 +6,7 @@ variables, then expose ``create_retriever`` through
 """
 
 import os
+import math
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +72,15 @@ class ChromaRetriever:
             ]
             source = " — ".join(source_parts) or "ChromaDB record"
             distance = distances[index] if index < len(distances) else None
-            score = 1.0 / (1.0 + max(0.0, float(distance))) if distance is not None else None
+            try:
+                numeric_distance = float(distance) if distance is not None else None
+            except (TypeError, ValueError, OverflowError):
+                numeric_distance = None
+            score = (
+                1.0 / (1.0 + max(0.0, numeric_distance))
+                if numeric_distance is not None and math.isfinite(numeric_distance)
+                else None
+            )
             passages.append({
                 "text": document,
                 "source": source,
