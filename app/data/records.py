@@ -67,6 +67,8 @@ def normalize_payload(
         values = payload
     elif isinstance(payload, dict) and payload.get("type") == "FeatureCollection":
         values = payload.get("features")
+        if not isinstance(values, list):
+            raise ValueError("A GeoJSON FeatureCollection must contain a features list.")
     elif isinstance(payload, dict) and isinstance(payload.get("results"), list):
         values = payload["results"]
     elif isinstance(payload, dict) and isinstance(payload.get("data"), list):
