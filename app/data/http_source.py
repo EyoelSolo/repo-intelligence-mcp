@@ -36,6 +36,8 @@ def _public_source_url(url: str) -> str:
     """Remove credentials from source provenance before returning records."""
     parts = urlsplit(url)
     host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     if parts.port:
         host = f"{host}:{parts.port}"
     query = urlencode([
