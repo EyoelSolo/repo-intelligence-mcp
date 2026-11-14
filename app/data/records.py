@@ -32,6 +32,11 @@ def normalize_record(
         raise ValueError("Each source record must be a JSON object.")
 
     is_feature = value.get("type") == "Feature"
+    if value.get("type") == "Feature":
+        if "properties" in value and value["properties"] is not None and not isinstance(value["properties"], dict):
+            raise ValueError("A GeoJSON Feature properties member must be an object or null.")
+        if "geometry" in value and value["geometry"] is not None and not isinstance(value["geometry"], dict):
+            raise ValueError("A GeoJSON Feature geometry member must be an object or null.")
     properties = value.get("properties") if is_feature else None
     attributes = dict(properties) if isinstance(properties, dict) else value
     # GeoJSON permits application-specific members on Features. Keep those
