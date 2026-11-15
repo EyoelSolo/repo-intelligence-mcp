@@ -19,6 +19,7 @@ from app.parser.symbol_relationships import SymbolRelationships
 from app.ai.openai_compatible import AIProviderError, OpenAICompatibleClient
 from app.data.http_source import DataSourceError, HttpJsonSource
 from app.knowledge.retriever import MAX_QUERY_CHARS, load_local_retriever, normalize_passage
+from app.cumulus_client import DAY_PATTERN, FELLING_TYPE_PATTERN, PERMIT_ID_PATTERN, call_cumulus
 
 
 
@@ -446,6 +447,72 @@ def repository_statistics_resource() -> dict:
 
     return repository_info()
 
+
+
+@mcp.tool()
+async def cumulus_get_permit(permit_id: str) -> dict:
+    """Facts for one Estonian felling notice (metsateatis) from the Cumulus permit server, by notice number: type, area, dates, location, map link and a short decision-text excerpt. Not a legal finding."""
+    number = permit_id.strip()
+    if not PERMIT_ID_PATTERN.fullmatch(number):
+        return {"error": "Notice number must be 4-30 letters, digits, '_' or '-'."}
+    return await call_cumulus("get_permit", {"permit_id": number})
+
+
+@mcp.tool()
+async def cumulus_assess_permit(permit_id: str, radius_km: float = 3, window_years: int = 10) -> dict:
+    """Cumulus screening of one felling notice: pressure tier within a radius, sensitivity from nearby protected or water features, look-first rank with its reasons, facts and gaps. The rank is a work-list order, never a finding that the notice is unlawful. Takes a few seconds."""
+    number = permit_id.strip()
+    if not PERMIT_ID_PATTERN.fullmatch(number):
+        return {"error": "Notice number must be 4-30 letters, digits, '_' or '-'."}
+    return await call_cumulus("assess_permit", {
+        "permit_id": number,
+        "radius_km": max(1.0, min(float(radius_km), 5.0)),
+        "window_years": max(1, min(int(window_years), 20)),
+    })
+
+
+@mcp.tool()
+async def cumulus_search_notices(
+    area_name: str | None = None,
+    place_name: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    felling_types: list[str] | None = None,
+    limit: int = 30,
+) -> dict:
+    """Find felling notices by designated area (compensation, protected, bird or Natura 2000 area), village or parish, approval dates (YYYY-MM-DD) and felling type (LR clear-felling, HR thinning, AR shelterwood, UR renewal). Returns candidate notice numbers only: a news story or court document still has to be checked against them."""
+    for day in (date_from, date_to):
+        if day and not DAY_PATTERN.fullmatch(day.strip()):
+            return {"error": "Dates must be written YYYY-MM-DD."}
+    types = None
+    if felling_types:
+        types = [item.strip().upper() for item in felling_types]
+        if any(not FELLING_TYPE_PATTERN.fullmatch(item) for item in types):
+            return {"error": "Felling types are two capital letters: LR, HR, AR or UR."}
+    return await call_cumulus("search_notices_by_criteria", {
+        "area_name": area_name.strip() if area_name else None,
+        "place_name": place_name.strip() if place_name else None,
+        "date_from": date_from.strip() if date_from else None,
+        "date_to": date_to.strip() if date_to else None,
+        "felling_types": types,
+        "limit": max(1, min(int(limit), 100)),
+    })
+
+
+@mcp.tool()
+async def cumulus_scan_recent_notices(
+    area_name: str | None = None,
+    place_name: str | None = None,
+    days: int = 30,
+    deep_assess: int = 4,
+) -> dict:
+    """Newly approved felling notices in an area or village over the last N days, ranked for a human look (a work-list order, not a finding). The top few get the full Cumulus assessment. Takes a few seconds to about 20 seconds."""
+    return await call_cumulus("scan_recent_notices", {
+        "area_name": area_name.strip() if area_name else None,
+        "place_name": place_name.strip() if place_name else None,
+        "days": max(1, min(int(days), 180)),
+        "deep_assess": max(0, min(int(deep_assess), 8)),
+    })
 
 
 def main():
