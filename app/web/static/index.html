@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repository intelligence</title>
+<style>
+  :root {
+    --bg: #f5f6f4; --panel: #ffffff; --ink: #1d2320; --muted: #5b6660;
+    --line: #d9dfdb; --accent: #2f6b4f; --accent-ink: #ffffff;
+    --warn: #8a5a00; --bad: #9b2226; --ok: #2f6b4f; --soft: #eef3f0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; background: var(--soft); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: #bcd6c8; }
+  .pill.bad { color: var(--bad); border-color: #e4bcbc; }
+  nav { display: flex; gap: 4px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  nav button { background: none; border: none; padding: 12px 14px; font: inherit; color: var(--muted); cursor: pointer; border-bottom: 3px solid transparent; }
+  nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  main { max-width: 1040px; margin: 0 auto; padding: 20px 24px 48px; }
+  section.tab[hidden] { display: none; }
+
+  /* chat */
+  #messages { min-height: 320px; max-height: 60vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .bubble { max-width: 85%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }
+  .bubble.user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); }
+  .bubble.qwen { align-self: flex-start; background: var(--soft); border: 1px solid var(--line); }
+  .bubble.error { align-self: flex-start; background: #fbeaea; color: var(--bad); border: 1px solid #e4bcbc; }
+  .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .empty { color: var(--muted); text-align: center; margin: auto; }
+  #chat-form { display: flex; gap: 8px; margin-top: 12px; }
+  #chat-input { flex: 1; min-height: 52px; max-height: 180px; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; background: var(--panel); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border: none; border-radius: 10px; padding: 0 18px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.primary:disabled { opacity: .55; cursor: wait; }
+  button.ghost { background: none; border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; font: inherit; color: var(--ink); cursor: pointer; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+
+  /* knowledge base */
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h2 { font-size: 16px; margin: 0 0 4px; }
+  .card p.hint { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  .drop { border: 2px dashed #b9c7bf; border-radius: 10px; padding: 22px; text-align: center; color: var(--muted); cursor: pointer; background: #fbfcfb; }
+  .drop.over { border-color: var(--accent); background: var(--soft); color: var(--ink); }
+  .drop strong { color: var(--ink); }
+  .files { font-size: 13px; color: var(--muted); margin: 8px 0; min-height: 18px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-top: 10px; }
+  input[type="text"], input[type="date"] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; margin-top: 4px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .card .primary { margin-top: 14px; height: 40px; width: 100%; }
+  .results { margin-top: 12px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
+  .results .ok { color: var(--ok); }
+  .results .bad { color: var(--bad); }
+  h3 { font-size: 15px; margin: 28px 0 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; color: var(--muted); }
+  .note { font-size: 12px; color: var(--warn); margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Repository intelligence</h1>
+  <div class="pills" id="status">
+    <span class="pill" id="pill-model">Model: …</span>
+    <span class="pill" id="pill-ollama">Ollama: …</span>
+    <span class="pill" id="pill-cumulus">Cumulus permits: …</span>
+    <span class="pill" id="pill-collection">Index: …</span>
+  </div>
+</header>
+<nav role="tablist">
+  <button role="tab" id="tab-chat" aria-selected="true" aria-controls="panel-chat" data-tab="chat">Chat with Qwen</button>
+  <button role="tab" id="tab-kb" aria-selected="false" aria-controls="panel-kb" data-tab="kb">Knowledge base</button>
+</nav>
+
+<main>
+  <section class="tab" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+    <div class="row">
+      <span class="meta">Ask about acts, court rulings, or felling notices (permits). Answers cite the tool results they come from.</span>
+      <button class="ghost" id="reset-btn" type="button">New conversation</button>
+    </div>
+    <div id="messages" aria-live="polite">
+      <p class="empty" id="empty-note">Ask a question to start. For example: “What does the Forest Act say about clear-felling near a Natura 2000 site?” or “Get the facts for notice 50000436647.”</p>
+    </div>
+    <form id="chat-form">
+      <textarea id="chat-input" placeholder="Type a question. Enter sends, Shift+Enter adds a line." aria-label="Message"></textarea>
+      <button class="primary" id="send-btn" type="submit">Send</button>
+    </form>
+  </section>
+
+  <section class="tab" id="panel-kb" role="tabpanel" aria-labelledby="tab-kb" hidden>
+    <p class="meta">Files you add are split into passages, embedded with the same model as the existing index, and stored in the local Chroma collection. Qwen can use them immediately. Re-uploading the same file under the same name replaces its passages.</p>
+    <div class="grid">
+      <div class="card" data-kind="act">
+        <h2>Acts</h2>
+        <p class="hint">Statutes and regulations. Sections are split at “§” headings.</p>
+        <div class="drop" tabindex="0" role="button" aria-label="Choose act files">
+          <strong>Drop act files here</strong> or click to choose.<br>
+          <span class="meta">.txt, .md, .html, .xml, .akt, .pdf · up to 25 MB each</span>
+          <input type="file" multiple hidden accept=".txt,.md,.html,.htm,.xml,.akt,.pdf">
+        </div>
+        <div class="files" data-files></div>
+        <label>Act name (short, as the matcher will use it)
+          <input type="text" name="act" maxlength="120" placeholder="e.g. Metsaseadus" required>
+        </label>
+        <label>Title (optional)
+          <input type="text" name="title" maxlength="200" placeholder="Full title of this version">
+        </label>
+        <div class="two">
+          <label>In force from
+            <input type="date" name="effective_from">
+          </label>
+          <label>In force until
+            <input type="date" name="effective_to">
+          </label>
+        </div>
+        <button class="primary" type="button" data-upload>Add acts to the knowledge base</button>
+        <div class="results" data-results></div>
+      </div>
+
+      <div class="card" data-kind="ruling">
+        <h2>Court rulings</h2>
+        <p class="hint">Court decisions. Split into passages of about 1,800 characters. Rulings have no in-force dates.</p>
+        <div class="drop" tabindex="0" role="button" aria-label="Choose ruling files">
+          <strong>Drop court rulings here</strong> or click to choose.<br>
+          <span class="meta">.txt, .md, .html, .pdf · up to 25 MB each</span>
+          <input type="file" multiple hidden accept=".txt,.md,.html,.htm,.pdf">
+        </div>
+        <div class="files" data-files></div>
+        <label>Court (as the matcher will use it)
+          <input type="text" name="act" maxlength="120" placeholder="e.g. Riigikohus" required>
+        </label>
+        <label>Title (optional)
+          <input type="text" name="title" maxlength="200" placeholder="Case name or heading">
+        </label>
+        <div class="two">
+          <label>Case number
+            <input type="text" name="case_number" maxlength="120" placeholder="e.g. 3-20-1721">
+          </label>
+          <label>Decision date
+            <input type="date" name="decision_date">
+          </label>
+        </div>
+        <button class="primary" type="button" data-upload>Add rulings to the knowledge base</button>
+        <div class="results" data-results></div>
+      </div>
+    </div>
+
+    <h3>Indexed documents</h3>
+    <div class="row">
+      <span class="meta" id="index-count"></span>
+      <button class="ghost" id="refresh-btn" type="button">Refresh</button>
+    </div>
+    <table aria-label="Indexed documents">
+      <thead><tr><th>Type</th><th>Act or court</th><th>Title</th><th>File</th><th>In force</th><th>Passages</th><th>Added</th></tr></thead>
+      <tbody id="doc-rows"><tr><td colspan="7" class="meta">Loading…</td></tr></tbody>
+    </table>
+    <p class="note" id="legacy-note" hidden>Documents without an upload date were indexed by RAG/ingest.py; their in-force dates come from the act files.</p>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  let sessionId = null;
+  let busy = false;
+
+  // ---- tabs ----
+  $$('nav [role="tab"]').forEach((tab) => tab.addEventListener('click', () => {
+    $$('nav [role="tab"]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+    $('#panel-chat').hidden = tab.dataset.tab !== 'chat';
+    $('#panel-kb').hidden = tab.dataset.tab !== 'kb';
+    if (tab.dataset.tab === 'kb') loadDocuments();
+  }));
+
+  // ---- status ----
+  function setPill(id, label, state) {
+    const el = $(id);
+    el.textContent = label;
+    el.className = 'pill' + (state === 'ok' ? ' ok' : state === 'bad' ? ' bad' : '');
+  }
+  async function loadStatus() {
+    try {
+      const r = await fetch('/api/status');
+      const s = await r.json();
+      setPill('#pill-model', `Model: ${s.model} (${s.mcp_tools} tools)`, 'ok');
+      setPill('#pill-ollama', `Ollama: ${s.ollama}`, s.ollama === 'ok' ? 'ok' : 'bad');
+      setPill('#pill-cumulus', `Cumulus permits: ${s.cumulus}`, s.cumulus === 'ok' ? 'ok' : 'bad');
+      setPill('#pill-collection', `Index: ${s.collection}`, '');
+    } catch (e) {
+      setPill('#pill-model', 'Server not reached', 'bad');
+    }
+  }
+
+  // ---- chat ----
+  function addBubble(text, cls, meta) {
+    $('#empty-note')?.remove();
+    const wrap = document.createElement('div');
+    wrap.className = 'bubble ' + cls;
+    wrap.textContent = text;
+    if (meta) {
+      const m = document.createElement('div');
+      m.className = 'meta';
+      m.textContent = meta;
+      wrap.appendChild(m);
+    }
+    const box = $('#messages');
+    box.appendChild(wrap);
+    box.scrollTop = box.scrollHeight;
+    return wrap;
+  }
+  async function sendMessage(text) {
+    if (busy || !text.trim()) return;
+    busy = true;
+    $('#send-btn').disabled = true;
+    addBubble(text, 'user');
+    const pending = addBubble('Qwen is thinking…', 'qwen');
+    try {
+      const r = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: text, session_id: sessionId }),
+      });
+      const data = await r.json();
+      sessionId = data.session_id || sessionId;
+      if (!r.ok) {
+        pending.className = 'bubble error';
+        pending.textContent = data.error || 'The request failed.';
+      } else {
+        pending.textContent = data.answer || '(no answer)';
+        const used = (data.tools_used || []);
+        if (used.length) {
+          const m = document.createElement('div');
+          m.className = 'meta';
+          m.textContent = 'Tools used: ' + [...new Set(used)].join(', ');
+          pending.appendChild(m);
+        }
+      }
+    } catch (e) {
+      pending.className = 'bubble error';
+      pending.textContent = 'Could not reach the local server. Is it still running?';
+    } finally {
+      busy = false;
+      $('#send-btn').disabled = false;
+      $('#chat-input').focus();
+    }
+  }
+  $('#chat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('#chat-input');
+    const text = input.value;
+    input.value = '';
+    sendMessage(text);
+  });
+  $('#chat-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      $('#chat-form').requestSubmit();
+    }
+  });
+  $('#reset-btn').addEventListener('click', async () => {
+    if (sessionId) {
+      await fetch('/api/chat/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId }) });
+    }
+    sessionId = null;
+    $('#messages').innerHTML = '';
+    addBubble('New conversation started.', 'qwen');
+  });
+
+  // ---- knowledge base: drop zones and uploads ----
+  $$('.card[data-kind]').forEach((card) => {
+    const drop = $('.drop', card);
+    const input = $('input[type="file"]', drop);
+    const list = $('[data-files]', card);
+    let files = [];
+    const show = () => {
+      list.textContent = files.length ? files.map((f) => f.name).join(', ') : '';
+    };
+    drop.addEventListener('click', () => input.click());
+    drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+    input.addEventListener('change', () => { files = Array.from(input.files); show(); });
+    ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+    drop.addEventListener('drop', (e) => { files = Array.from(e.dataTransfer.files); show(); });
+
+    $('[data-upload]', card).addEventListener('click', async () => {
+      const results = $('[data-results]', card);
+      results.textContent = '';
+      if (!files.length) { results.textContent = 'Choose at least one file first.'; return; }
+      const kind = card.dataset.kind;
+      const form = new FormData();
+      form.append('kind', kind);
+      $$('input[name]', card).forEach((el) => form.append(el.name, el.value.trim()));
+      files.forEach((f) => form.append('files', f, f.name));
+      const button = $('[data-upload]', card);
+      button.disabled = true;
+      button.textContent = 'Indexing… this can take a minute for large files';
+      try {
+        const r = await fetch('/api/knowledge', { method: 'POST', body: form });
+        const data = await r.json();
+        if (!r.ok) {
+          results.innerHTML = '';
+          const p = document.createElement('div');
+          p.className = 'bad';
+          p.textContent = data.error || 'Upload failed.';
+          results.appendChild(p);
+        } else {
+          data.results.forEach((item) => {
+            const p = document.createElement('div');
+            p.className = item.ok ? 'ok' : 'bad';
+            p.textContent = item.ok
+              ? `${item.file}: ${item.chunks} passages added${item.replaced_previous_chunks ? ` (replaced ${item.replaced_previous_chunks} earlier)` : ''}.`
+              : `${item.file}: ${item.error}`;
+            results.appendChild(p);
+          });
+        }
+        files = []; input.value = ''; show();
+        loadDocuments();
+      } catch (e) {
+        results.textContent = 'Could not reach the local server.';
+      } finally {
+        button.disabled = false;
+        button.textContent = kind === 'act' ? 'Add acts to the knowledge base' : 'Add rulings to the knowledge base';
+      }
+    });
+  });
+
+  // ---- indexed documents ----
+  function cell(text) {
+    const td = document.createElement('td');
+    td.textContent = text || '';
+    return td;
+  }
+  async function loadDocuments() {
+    const tbody = $('#doc-rows');
+    try {
+      const r = await fetch('/api/knowledge');
+      const data = await r.json();
+      tbody.innerHTML = '';
+      const docs = data.documents || [];
+      $('#index-count').textContent = `${docs.length} documents in collection ${data.collection}`;
+      if (!docs.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.className = 'meta';
+        td.textContent = 'No documents indexed yet.';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      }
+      let legacy = false;
+      docs.forEach((d) => {
+        if (!d.uploaded_at) legacy = true;
+        const tr = document.createElement('tr');
+        tr.appendChild(cell(d.kind === 'ruling' ? 'Court ruling' : 'Act'));
+        tr.appendChild(cell(d.act));
+        tr.appendChild(cell(d.title));
+        tr.appendChild(cell(d.source_file));
+        const inForce = d.kind === 'ruling'
+          ? (d.decision_date ? `decided ${d.decision_date}` : '')
+          : [d.effective_from || '…', d.effective_to || 'open'].join(' → ');
+        tr.appendChild(cell(d.kind === 'ruling' && d.case_number ? `${inForce} · ${d.case_number}`.replace(/^ · /, '') : inForce));
+        tr.appendChild(cell(String(d.chunks)));
+        tr.appendChild(cell(d.uploaded_at ? d.uploaded_at.replace('T', ' ').replace('+00:00', ' UTC') : 'from index'));
+        tbody.appendChild(tr);
+      });
+      $('#legacy-note').hidden = !legacy;
+    } catch (e) {
+      tbody.innerHTML = '';
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'bad';
+      td.textContent = 'Could not load the document list.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+  }
+  $('#refresh-btn').addEventListener('click', loadDocuments);
+
+  loadStatus();
+  setInterval(loadStatus, 30000);
+})();
+</script>
+</body>
+</html>
