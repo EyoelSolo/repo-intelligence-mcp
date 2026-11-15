@@ -14,6 +14,9 @@ from typing import Any
 DEFAULT_CHROMA_PATH = (
     Path.home() / "OneDrive" / "Desktop" / "Projects" / "RAG" / "Data" / "chroma_db"
 )
+# Dated index built by RAG/ingest.py (in-force dates) and extended by the upload page.
+DEFAULT_COLLECTION = "estonian_forestry_laws_v2"
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 
 class ChromaRetriever:
@@ -56,8 +59,9 @@ class ChromaRetriever:
         ``act`` is applied inside Chroma as an exact match. ``in_force_on`` (YYYY-MM-DD)
         is applied after the vector search, because Chroma cannot compare date strings.
         Acts with a validity window are kept only if it covers that date. Records with
-        no validity dates are dropped, except Supreme Court decisions, which carry no
-        in-force dates in the source and are never date-filtered.
+        no validity dates are dropped, except court rulings (kind "ruling" or the
+        Supreme Court records from the first index), which have no in-force dates
+        and are never date-filtered.
         """
         if not query.strip():
             return []
@@ -70,7 +74,8 @@ class ChromaRetriever:
         fetch = min(count, max(wanted * 10, 50)) if day else wanted
         where = {"act": {"$eq": act.strip()}} if act and act.strip() else None
 
-        query_embedding = self._embedding_model.encode([query.strip()]).tolist()
+        encoded = self._embedding_model.encode([query.strip()])
+        query_embedding = encoded.tolist() if hasattr(encoded, "tolist") else [list(v) for v in encoded]
         query_kwargs: dict[str, Any] = {
             "query_embeddings": query_embedding,
             "n_results": fetch,
@@ -128,8 +133,8 @@ def _parse_day(value: str | None) -> str | None:
 
 
 def _in_force(metadata: dict[str, Any], day: str) -> bool:
-    """True if a record's validity window covers ``day``; Supreme Court decisions always pass."""
-    if metadata.get("act") == "Supreme Court":
+    """True if a record's validity window covers ``day``; court rulings always pass."""
+    if metadata.get("kind") == "ruling" or metadata.get("act") == "Supreme Court":
         return True
     start = str(metadata.get("effective_from") or "").strip()
     end = str(metadata.get("effective_to") or "").strip()
@@ -145,11 +150,10 @@ def create_retriever() -> ChromaRetriever:
     """Create a retriever for the configured local Chroma collection."""
     path = os.environ.get("REPO_INTELLIGENCE_CHROMA_PATH", str(DEFAULT_CHROMA_PATH)).strip()
     collection_name = os.environ.get(
-        "REPO_INTELLIGENCE_CHROMA_COLLECTION", "documents"
+        "REPO_INTELLIGENCE_CHROMA_COLLECTION", DEFAULT_COLLECTION
     ).strip()
     embedding_model_name = os.environ.get(
-        "REPO_INTELLIGENCE_EMBEDDING_MODEL",
-        "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        "REPO_INTELLIGENCE_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL
     ).strip()
     if not path:
         raise ValueError("Set REPO_INTELLIGENCE_CHROMA_PATH to the Chroma database directory.")
