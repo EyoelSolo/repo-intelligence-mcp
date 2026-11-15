@@ -2,6 +2,33 @@
 
 A local MCP server for reading and analyzing code and text files in a configured repository. It exposes file discovery, bounded file reads, text search, symbol lookup, import/dependency analysis, and change impact analysis. JavaScript and TypeScript receive Tree-sitter symbol and import parsing; additional common source, markup, configuration, and text extensions are available for listing, reading, and search.
 
+## Start here: the browser UI
+
+Chat with Qwen and add documents to the knowledge base from one page:
+
+```powershell
+uv sync --extra rag --extra ui
+uv run --extra rag --extra ui repo-intelligence-ui
+```
+
+Open http://127.0.0.1:8765. The top bar shows whether Ollama, the Cumulus permit server and the index are reachable.
+
+- **Chat with Qwen** uses the same tools as the terminal client. Each answer lists the tools it used.
+- **Knowledge base** has two sections. Drop acts into **Acts**: they are split at each "§" heading and take their in-force dates from the form. Drop court decisions into **Court rulings**: they are split into passages and take a court name, case number and decision date. Each file is embedded with the same model as the existing index and stored in the Chroma collection, so Qwen can use it straight away. Uploading the same file under the same name again replaces its passages instead of adding copies. Originals are kept under `Data/uploads/`.
+- Scanned PDFs have no text layer. Run OCR on them first.
+
+The page listens on 127.0.0.1 only and has no login, so keep it on your own computer. Set `REPO_INTELLIGENCE_UI_PORT` to change the port.
+
+## Permits from the Cumulus server
+
+The local server can fetch felling notices from the Cumulus permit server (`mcp/` in the eko-guard repository). Start that server first. Then, if it is not on the default address, set:
+
+```powershell
+$env:CUMULUS_MCP_URL = 'http://localhost:8787/mcp'
+```
+
+Four tools call it: `cumulus_get_permit`, `cumulus_assess_permit`, `cumulus_search_notices` and `cumulus_scan_recent_notices`. Their results come from the public register, not from the legal corpus. The look-first rank is a work-list order, not a finding that a notice is unlawful. If the Cumulus server cannot be reached, a tool returns `"status": "not checked"` with an error. It never returns an empty result in that case.
+
 ## Choose the local repository
 
 The default repository is the included `demo-repository`. To use another local folder, set `REPO_INTELLIGENCE_ROOT` to its absolute path before starting the server.
@@ -91,9 +118,13 @@ uv run repo-intelligence-mcp
 ```
 
 The adapter embeds each search query with the configured SentenceTransformer
-model, matching the model used by the example ingestion script. `AI_MODEL` must
-match a model installed in Ollama. The adapter only reads the Chroma collection;
-it does not ingest files or reset the collection.
+model, matching the model used by the ingestion scripts. `AI_MODEL` must match a
+model installed in Ollama. The MCP tools only read the collection. Files are added
+through the browser UI, which writes to the same collection.
+
+The default collection is `estonian_forestry_laws_v2`, built by `RAG/ingest.py`
+with in-force dates for each act. The older `estonian_forestry_laws` collection
+still exists but has no dates, so date filters return nothing from it.
 
 `search_local_knowledge` takes two optional filters:
 
@@ -107,9 +138,10 @@ The date check runs after the vector search, so a date-filtered query fetches up
 To have Qwen choose and call MCP tools during a conversation, start the
 interactive client instead of launching the MCP server directly. By default,
 the client uses `~/OneDrive/Desktop/Projects/RAG/Data/chroma_db`, the
-`estonian_forestry_laws` collection, and the embedding model above. Override
+`estonian_forestry_laws_v2` collection, and the embedding model above. Override
 these with the `REPO_INTELLIGENCE_CHROMA_*` and
 `REPO_INTELLIGENCE_EMBEDDING_MODEL` environment variables if your paths differ.
+The browser UI (above) uses the same settings and offers the same chat.
 
 ```powershell
 ollama pull qwen3:8b
