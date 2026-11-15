@@ -1,3 +1,4 @@
+import datetime
 import logging
 
 from pathlib import Path
@@ -554,8 +555,17 @@ def fetch_external_records(source: str = "configured-source", limit: int = 100) 
 
 
 @mcp.tool()
-def search_local_knowledge(query: str, limit: int = 5) -> dict:
+def search_local_knowledge(
+    query: str,
+    limit: int = 5,
+    act: str | None = None,
+    in_force_on: str | None = None,
+) -> dict:
     """Search a configured local RAG adapter and return cited passages.
+
+    Optional ``act`` limits results to one act (for example "Metsaseadus").
+    Optional ``in_force_on`` (YYYY-MM-DD) keeps only acts whose validity window
+    covers that date; court decisions are not date-filtered.
 
     Configure REPO_INTELLIGENCE_RETRIEVER as ``python.module:factory``. The
     factory must return an object implementing search(query, limit=...).
@@ -564,18 +574,29 @@ def search_local_knowledge(query: str, limit: int = 5) -> dict:
         return {"error": "Query must not be empty."}
     if len(query) > MAX_QUERY_CHARS:
         return {"error": f"Query is limited to {MAX_QUERY_CHARS:,} characters."}
+    if in_force_on is not None and in_force_on.strip():
+        try:
+            datetime.date.fromisoformat(in_force_on.strip())
+        except ValueError:
+            return {"error": "in_force_on must be a date in YYYY-MM-DD format."}
+    filters = {}
+    if act and act.strip():
+        filters["act"] = act.strip()
+    if in_force_on and in_force_on.strip():
+        filters["in_force_on"] = in_force_on.strip()
     try:
         retriever = load_local_retriever()
         if retriever is None:
             return {"error": "No local retriever configured; set REPO_INTELLIGENCE_RETRIEVER."}
         result_limit = max(1, min(limit, 20))
-        passages = retriever.search(query.strip(), limit=result_limit)
+        passages = retriever.search(query.strip(), limit=result_limit, **filters)
         passages = [normalize_passage(item) for item in passages[:result_limit]]
     except Exception as exc:
         logger.exception("Local retriever configuration or query failed")
         return {"error": f"Could not query the local retriever ({type(exc).__name__}). Check the adapter logs and configuration."}
     return {
         "query": query.strip(),
+        "filters": filters,
         "count": len(passages),
         "passages": [
             item.to_dict() if hasattr(item, "to_dict") else item

@@ -5,6 +5,7 @@ variables, then expose ``create_retriever`` through
 ``REPO_INTELLIGENCE_RETRIEVER=app.knowledge.chroma_adapter:create_retriever``.
 """
 
+import datetime
 import os
 import math
 from pathlib import Path
@@ -42,19 +43,42 @@ class ChromaRetriever:
         self._collection = self._client.get_collection(name=collection_name)
         self._embedding_model = SentenceTransformer(embedding_model_name)
 
-    def search(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        act: str | None = None,
+        in_force_on: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return ranked passages, optionally limited to one act and/or one in-force date.
+
+        ``act`` is applied inside Chroma as an exact match. ``in_force_on`` (YYYY-MM-DD)
+        is applied after the vector search, because Chroma cannot compare date strings.
+        Acts with a validity window are kept only if it covers that date. Records with
+        no validity dates are dropped, except Supreme Court decisions, which carry no
+        in-force dates in the source and are never date-filtered.
+        """
         if not query.strip():
             return []
         count = self._collection.count()
         if count < 1:
             return []
 
+        wanted = min(max(1, int(limit)), count)
+        day = _parse_day(in_force_on)
+        fetch = min(count, max(wanted * 10, 50)) if day else wanted
+        where = {"act": {"$eq": act.strip()}} if act and act.strip() else None
+
         query_embedding = self._embedding_model.encode([query.strip()]).tolist()
-        result = self._collection.query(
-            query_embeddings=query_embedding,
-            n_results=min(max(1, int(limit)), count),
-            include=["documents", "metadatas", "distances"],
-        )
+        query_kwargs: dict[str, Any] = {
+            "query_embeddings": query_embedding,
+            "n_results": fetch,
+            "include": ["documents", "metadatas", "distances"],
+        }
+        if where is not None:
+            query_kwargs["where"] = where
+        result = self._collection.query(**query_kwargs)
         documents = (result.get("documents") or [[]])[0] or []
         metadatas = (result.get("metadatas") or [[]])[0] or []
         distances = (result.get("distances") or [[]])[0] or []
@@ -65,6 +89,8 @@ class ChromaRetriever:
                 continue
             metadata = metadatas[index] if index < len(metadatas) else {}
             metadata = metadata if isinstance(metadata, dict) else {}
+            if day and not _in_force(metadata, day):
+                continue
             source_parts = [
                 str(metadata[key]).strip()
                 for key in ("act", "section", "title")
@@ -87,8 +113,33 @@ class ChromaRetriever:
                 "score": score,
                 "metadata": metadata,
             })
-        return passages
+        return passages[:wanted]
 
+
+def _parse_day(value: str | None) -> str | None:
+    """Validate a YYYY-MM-DD date string; empty input means no date filter."""
+    if value is None or not str(value).strip():
+        return None
+    text = str(value).strip()
+    try:
+        return datetime.date.fromisoformat(text).isoformat()
+    except ValueError as exc:
+        raise ValueError("in_force_on must be a date in YYYY-MM-DD format.") from exc
+
+
+def _in_force(metadata: dict[str, Any], day: str) -> bool:
+    """True if a record's validity window covers ``day``; Supreme Court decisions always pass."""
+    if metadata.get("act") == "Supreme Court":
+        return True
+    start = str(metadata.get("effective_from") or "").strip()
+    end = str(metadata.get("effective_to") or "").strip()
+    if not start:
+        return False
+    if start > day:
+        return False
+    if end and end < day:
+        return False
+    return True
 
 def create_retriever() -> ChromaRetriever:
     """Create a retriever for the configured local Chroma collection."""

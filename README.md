@@ -95,6 +95,13 @@ model, matching the model used by the example ingestion script. `AI_MODEL` must
 match a model installed in Ollama. The adapter only reads the Chroma collection;
 it does not ingest files or reset the collection.
 
+`search_local_knowledge` takes two optional filters:
+
+- `act`: returns only passages whose `act` metadata matches exactly, such as `Metsaseadus`.
+- `in_force_on`: a `YYYY-MM-DD` date. Keeps acts whose `effective_from` and `effective_to` cover that date. Records with no `effective_from` are dropped, so an index built before those fields existed returns nothing for this filter. Supreme Court decisions have no in-force dates in the source and are never date-filtered.
+
+The date check runs after the vector search, so a date-filtered query fetches up to 10 times the limit (at least 50 candidates) and may return fewer passages than requested. The response echoes the filters it applied.
+
 ### Chat directly with Qwen using MCP tools
 
 To have Qwen choose and call MCP tools during a conversation, start the
