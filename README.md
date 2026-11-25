@@ -21,13 +21,15 @@ The page listens on 127.0.0.1 only and has no login, so keep it on your own comp
 
 ## Permits from the Cumulus server
 
-The local server can fetch felling notices from the Cumulus permit server (`mcp/` in the eko-guard repository). Start that server first. Then, if it is not on the default address, set:
+The local server reads felling notices from the hosted Cumulus permit server, `https://cumulus-mcp.fly.dev/mcp` (built from `mcp/` in the eko-guard repository). No setup is needed. The first call after a quiet period can take a few seconds while the hosted server wakes up; the client retries once.
+
+To use a Cumulus server running on your own computer instead (for example `npm start` in `mcp/`, port 8787):
 
 ```powershell
 $env:CUMULUS_MCP_URL = 'http://localhost:8787/mcp'
 ```
 
-Four tools call it: `cumulus_get_permit`, `cumulus_assess_permit`, `cumulus_search_notices` and `cumulus_scan_recent_notices`. Their results come from the public register, not from the legal corpus. The look-first rank is a work-list order, not a finding that a notice is unlawful. If the Cumulus server cannot be reached, a tool returns `"status": "not checked"` with an error. It never returns an empty result in that case.
+Five tools call it. `cumulus_permit_legal_context` is the one to use for a notice number: it returns the notice's facts together with the acts and court decisions in the local legal index that bear on it, grouped separately, with the approval date used to pick the act version. The other four are `cumulus_get_permit`, `cumulus_assess_permit`, `cumulus_search_notices` and `cumulus_scan_recent_notices`. The two search tools take the same filters as the Cumulus map: place (area, village, or coordinates with a radius), approval dates, felling types (LR, HR, AR, UR), size per stand, archive on or off, and sort order. The scan tool covers the last N days in an area or place. Invalid filters are refused locally before anything is sent. Their results come from the public register, not from the legal corpus. The look-first rank is a work-list order, not a finding that a notice is unlawful. Notice numbers and place or area names are sent to the Cumulus server. If it cannot be reached after one retry, a tool returns `"status": "not checked"` with an error. It never returns an empty result in that case.
 
 ## Choose the local repository
 

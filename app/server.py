@@ -1,5 +1,7 @@
+import asyncio
 import datetime
 import logging
+import os
 
 from pathlib import Path
 from app.parser.reference_finder import ReferenceFinder
@@ -19,7 +21,8 @@ from app.parser.symbol_relationships import SymbolRelationships
 from app.ai.openai_compatible import AIProviderError, OpenAICompatibleClient
 from app.data.http_source import DataSourceError, HttpJsonSource
 from app.knowledge.retriever import MAX_QUERY_CHARS, load_local_retriever, normalize_passage
-from app.cumulus_client import DAY_PATTERN, FELLING_TYPE_PATTERN, PERMIT_ID_PATTERN, call_cumulus
+from app.cumulus_client import DAY_PATTERN, PERMIT_ID_PATTERN, build_scan_args, build_search_args, call_cumulus
+from app.knowledge.legal_context import gather_legal_context
 
 
 
@@ -475,44 +478,95 @@ async def cumulus_assess_permit(permit_id: str, radius_km: float = 3, window_yea
 async def cumulus_search_notices(
     area_name: str | None = None,
     place_name: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    radius_m: int = 1000,
     date_from: str | None = None,
     date_to: str | None = None,
     felling_types: list[str] | None = None,
+    min_area_ha: float | None = None,
+    max_area_ha: float | None = None,
+    include_archive: bool = True,
+    sort: str = "area",
     limit: int = 30,
 ) -> dict:
-    """Find felling notices by designated area (compensation, protected, bird or Natura 2000 area), village or parish, approval dates (YYYY-MM-DD) and felling type (LR clear-felling, HR thinning, AR shelterwood, UR renewal). Returns candidate notice numbers only: a news story or court document still has to be checked against them."""
-    for day in (date_from, date_to):
-        if day and not DAY_PATTERN.fullmatch(day.strip()):
-            return {"error": "Dates must be written YYYY-MM-DD."}
-    types = None
-    if felling_types:
-        types = [item.strip().upper() for item in felling_types]
-        if any(not FELLING_TYPE_PATTERN.fullmatch(item) for item in types):
-            return {"error": "Felling types are two capital letters: LR, HR, AR or UR."}
-    return await call_cumulus("search_notices_by_criteria", {
-        "area_name": area_name.strip() if area_name else None,
-        "place_name": place_name.strip() if place_name else None,
-        "date_from": date_from.strip() if date_from else None,
-        "date_to": date_to.strip() if date_to else None,
-        "felling_types": types,
-        "limit": max(1, min(int(limit), 100)),
-    })
+    """Find felling notices (permits) with the filters of the Cumulus map. Place: area_name (a designated compensation, protected, bird or Natura 2000 area), or place_name (village or parish), or lat and lon with radius_m (100 to 12000 metres). Dates: date_from and date_to as YYYY-MM-DD, by approval date. Felling types: LR clear-felling (lageraie), HR thinning (harvendusraie), AR shelterwood (varjestusraie), UR renewal (uuendusraie). Size: min_area_ha and max_area_ha, per stand. include_archive: also include notices no longer valid (default true). sort: 'area' (largest first) or 'date' (newest first). Returns candidate notice numbers only; check them against the source before treating one as the case."""
+    args, error = build_search_args(
+        area_name=area_name, place_name=place_name, lat=lat, lon=lon, radius_m=radius_m,
+        date_from=date_from, date_to=date_to, felling_types=felling_types,
+        min_area_ha=min_area_ha, max_area_ha=max_area_ha, include_archive=include_archive,
+        sort=sort, limit=limit,
+    )
+    if error:
+        return {"error": error}
+    return await call_cumulus("search_notices_by_criteria", args)
 
 
 @mcp.tool()
 async def cumulus_scan_recent_notices(
     area_name: str | None = None,
     place_name: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    radius_m: int = 8000,
     days: int = 30,
     deep_assess: int = 4,
+    felling_types: list[str] | None = None,
 ) -> dict:
-    """Newly approved felling notices in an area or village over the last N days, ranked for a human look (a work-list order, not a finding). The top few get the full Cumulus assessment. Takes a few seconds to about 20 seconds."""
-    return await call_cumulus("scan_recent_notices", {
-        "area_name": area_name.strip() if area_name else None,
-        "place_name": place_name.strip() if place_name else None,
-        "days": max(1, min(int(days), 180)),
-        "deep_assess": max(0, min(int(deep_assess), 8)),
-    })
+    """Newly approved felling notices (permits) in an area, village or radius over the last N days, ranked for a human look. This is a work-list order, not a finding. Same place and felling-type filters as cumulus_search_notices. The top few (deep_assess, 0 to 8) get the full Cumulus assessment. Takes a few seconds to about 20 seconds."""
+    args, error = build_scan_args(
+        area_name=area_name, place_name=place_name, lat=lat, lon=lon, radius_m=radius_m,
+        days=days, deep_assess=deep_assess, felling_types=felling_types,
+    )
+    if error:
+        return {"error": error}
+    return await call_cumulus("scan_recent_notices", args)
+
+
+_retriever_cache: dict[str, object] = {}
+
+
+def _cached_legal_retriever():
+    """Load the local legal index once per process; loading the embedding model is slow."""
+    key = os.environ.get("REPO_INTELLIGENCE_RETRIEVER", "") + "|" + os.environ.get("REPO_INTELLIGENCE_CHROMA_COLLECTION", "")
+    if key not in _retriever_cache:
+        _retriever_cache[key] = load_local_retriever()
+    return _retriever_cache[key]
+
+
+@mcp.tool()
+async def cumulus_permit_legal_context(permit_id: str | None = None, notice_number: str | None = None) -> dict:
+    """Use for any question about a felling notice (permit) number. Returns the notice's facts from the hosted Cumulus permit server, and the acts and court decisions in the local legal index that bear on it, each with its section or heading. The result is passages to read, not a legal finding."""
+    # Accept either argument name: local models sometimes send notice_number.
+    number = (permit_id or notice_number or "").strip()
+    if not PERMIT_ID_PATTERN.fullmatch(number):
+        return {"error": "Give the notice number as permit_id (4-30 letters, digits, '_' or '-')."}
+    permit = await call_cumulus("get_permit", {"permit_id": number})
+    data = permit.get("data") if isinstance(permit.get("data"), dict) else None
+    if permit.get("status") != "ok" or data is None:
+        return {
+            "permit": permit,
+            "legal": {"status": "not checked", "reason": "The permit facts were not loaded, so the legal index was not searched."},
+        }
+    approved_raw = str(data.get("approvedAt") or "")[:10]
+    approved = approved_raw if DAY_PATTERN.fullmatch(approved_raw) else None
+    facts = {
+        "type": data.get("type") or data.get("workCode"),
+        "area": data.get("area"),
+        "decision": data.get("decision_text_excerpt"),
+    }
+
+    def search_local() -> dict:
+        retriever = _cached_legal_retriever()
+        if retriever is None:
+            return {"status": "not checked", "reason": "No local legal index is configured (REPO_INTELLIGENCE_RETRIEVER)."}
+        return gather_legal_context(retriever, facts, approved)
+
+    try:
+        legal = await asyncio.to_thread(search_local)
+    except Exception as exc:
+        legal = {"status": "not checked", "reason": f"The local legal index could not be queried ({type(exc).__name__})."}
+    return {"permit": permit, "legal": legal}
 
 
 def main():
@@ -652,7 +706,7 @@ def search_local_knowledge(
     if in_force_on and in_force_on.strip():
         filters["in_force_on"] = in_force_on.strip()
     try:
-        retriever = load_local_retriever()
+        retriever = _cached_legal_retriever()
         if retriever is None:
             return {"error": "No local retriever configured; set REPO_INTELLIGENCE_RETRIEVER."}
         result_limit = max(1, min(limit, 20))
@@ -680,7 +734,7 @@ def answer_with_local_knowledge(question: str, limit: int = 5) -> dict:
     if len(question) > MAX_QUERY_CHARS:
         return {"error": f"Question is limited to {MAX_QUERY_CHARS:,} characters."}
     try:
-        retriever = load_local_retriever()
+        retriever = _cached_legal_retriever()
         if retriever is None:
             return {"error": "No local retriever configured; set REPO_INTELLIGENCE_RETRIEVER."}
         passages = retriever.search(question.strip(), limit=max(1, min(limit, 10)))
