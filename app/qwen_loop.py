@@ -33,10 +33,11 @@ SYSTEM_PROMPT = (
     "search returns no relevant evidence. For a felling notice (permit), or any "
     "question that gives a notice number, call cumulus_permit_legal_context once with the argument permit_id set to that number (not notice_number) "
     "with that number and no other tool. Answer from its result only, in three "
-    "parts. First, the permit facts (type, area, approval date, decision excerpt). "
-    "Second, the acts: for each act in legal.acts, give the act name and section, "
-    "then say in plain words what the excerpt says, and mark it as coming from the "
-    "documents, not from memory. Third, the court decisions: for each item in "
+    "parts. First, start with legal.reason_references: the act and section the permit's "
+    "reason cites, for each one. Under each, give what the matching items in legal.acts "
+    "say, in plain words, marked as coming from the legal books, not from memory. Then "
+    "the permit facts (type, area, approval date, decision excerpt). Then any other acts "
+    "in legal.acts. Third, the court decisions: for each item in "
     "legal.court_decisions, give its heading and what its excerpt says. If there are "
     "no court decisions, say that no court ruling was found in the local index for "
     "this notice. Never state a legal conclusion about the permit. If legal.version_warning is set, say the acts "
@@ -58,16 +59,18 @@ SYSTEM_PROMPT = (
 
 
 def _ollama_chat(base_url: str, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-    payload = json.dumps({
+    body: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "tools": tools,
         "stream": False,
         # Qwen3 would otherwise write a long hidden reasoning block before each answer.
         "think": False,
         # Keep the model in memory between questions; reloading it is slow on a CPU.
         "keep_alive": "30m",
-    }).encode("utf-8")
+    }
+    if tools:
+        body["tools"] = tools
+    payload = json.dumps(body).encode("utf-8")
     base_url = base_url.rstrip("/")
     if base_url.endswith("/v1"):
         base_url = base_url[:-3]
@@ -113,6 +116,10 @@ def _strip_internal(value: Any) -> Any:
     return value
 
 
+def mcp_result_text(result: Any) -> str:
+    return _mcp_result_text(result)
+
+
 def _mcp_result_text(result: Any) -> str:
     """Tool output as compact JSON for the model: no envelope, no internal fields, size-capped."""
     parts = []
@@ -148,8 +155,27 @@ def _ollama_tools(mcp_tools: list[Any]) -> list[dict[str, Any]]:
     return definitions
 
 
-def new_conversation() -> list[dict[str, Any]]:
-    return [{"role": "system", "content": SYSTEM_PROMPT}]
+LANGUAGES = ("en", "et")
+DEFAULT_LANGUAGE = "en"
+_LANGUAGE_RULES = {
+    "en": (
+        "Answer in English. The legal documents are in Estonian: quote Estonian passages "
+        "as written, then explain what they say in English. Keep act names and section numbers as written."
+    ),
+    "et": "Answer in Estonian (eesti keeles). Keep act names and section numbers as written.",
+}
+
+
+def normalize_language(value: Any) -> str:
+    return value if value in LANGUAGES else DEFAULT_LANGUAGE
+
+
+def system_prompt(language: str) -> str:
+    return f"{SYSTEM_PROMPT} {_LANGUAGE_RULES[normalize_language(language)]}"
+
+
+def new_conversation(language: str = DEFAULT_LANGUAGE) -> list[dict[str, Any]]:
+    return [{"role": "system", "content": system_prompt(language)}]
 
 
 async def run_turn(
