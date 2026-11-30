@@ -82,6 +82,12 @@
   <section class="tab" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
     <div class="row">
       <span class="meta">Ask about acts, court rulings, or felling notices (permits). Answers cite the tool results they come from.</span>
+      <label class="meta">Answer language
+        <select id="lang-select" aria-label="Answer language">
+          <option value="en" selected>English</option>
+          <option value="et">Eesti keeles (Estonian)</option>
+        </select>
+      </label>
       <button class="ghost" id="reset-btn" type="button">New conversation</button>
     </div>
     <div id="messages" aria-live="polite">
@@ -225,7 +231,7 @@
       const r = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, session_id: sessionId }),
+        body: JSON.stringify({ message: text, session_id: sessionId, language: $('#lang-select').value }),
       });
       const data = await r.json();
       sessionId = data.session_id || sessionId;
