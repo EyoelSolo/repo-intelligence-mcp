@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
+import re
 import sys
 import threading
 import urllib.request
@@ -35,13 +37,16 @@ from app.knowledge.documents import (
     list_documents,
     open_collection,
 )
-from app.qwen_loop import _ollama_tools, build_server_env, new_conversation, run_turn
+from app.knowledge.permit_report import permit_report
+from app.qwen_loop import _ollama_tools, build_server_env, new_conversation, normalize_language, run_turn, system_prompt
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_MODEL = "qwen3:8b"
 DEFAULT_UI_PORT = 8765
 MAX_MESSAGE_CHARS = 4_000
+# A felling notice number is 8 to 12 digits, e.g. 50000436647.
+NOTICE_NUMBER = re.compile(r"(?<![\w-])(\d{8,12})(?![\w-])")
 MAX_SESSIONS = 50
 MAX_FILES_PER_UPLOAD = 20
 
@@ -135,6 +140,20 @@ async def status(request: Request) -> JSONResponse:
     })
 
 
+def _json_from_result(result: Any) -> dict[str, Any]:
+    """The first JSON object in a tool result, read whole (the model-facing text may be cut)."""
+    for block in getattr(result, "content", []) or []:
+        text = getattr(block, "text", None)
+        if isinstance(text, str):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                return value
+    return {}
+
+
 async def chat(request: Request) -> JSONResponse:
     app = request.app
     try:
@@ -147,6 +166,7 @@ async def chat(request: Request) -> JSONResponse:
     if len(message) > MAX_MESSAGE_CHARS:
         return JSONResponse({"error": f"Messages are limited to {MAX_MESSAGE_CHARS} characters."}, status_code=400)
     session_id = str(body.get("session_id") or "").strip()[:64] or uuid.uuid4().hex
+    language = normalize_language(body.get("language"))
 
     async with app.state.chat_lock:
         conversations = app.state.conversations
@@ -156,17 +176,32 @@ async def chat(request: Request) -> JSONResponse:
             conversations[session_id] = new_conversation()
         history = conversations[session_id]
         before = len(history)
-        history.append({"role": "user", "content": message})
+        # Keep the instruction in step with the language chosen for this message.
+        if history and history[0].get("role") == "system":
+            history[0]["content"] = system_prompt(language)
         used: list[str] = []
+        notice = NOTICE_NUMBER.search(message)
         try:
-            answer = await run_turn(
-                app.state.session,
-                history,
-                app.state.tools,
-                model=app.state.model,
-                ollama_url=app.state.ollama_url,
-                on_tool_call=lambda name, _args: used.append(name),
-            )
+            if notice:
+                # Permit questions get the lookup and a fixed report, not the model's choice of tool.
+                number = notice.group(1)
+                used.append("cumulus_permit_legal_context")
+                result = await app.state.session.call_tool("cumulus_permit_legal_context", {"permit_id": number})
+                answer = permit_report(_json_from_result(result), number, language)
+                history.append({"role": "user", "content": message})
+                history.append({"role": "assistant", "content": answer})
+            else:
+                # A small model follows the language more reliably when it is on the question itself.
+                tag = "[Reply in English. Quote Estonian source text as written, then explain it in English.]" if language == "en" else "[Vasta eesti keeles.]"
+                history.append({"role": "user", "content": f"{tag} {message}"})
+                answer = await run_turn(
+                    app.state.session,
+                    history,
+                    app.state.tools,
+                    model=app.state.model,
+                    ollama_url=app.state.ollama_url,
+                    on_tool_call=lambda name, _args: used.append(name),
+                )
         except RuntimeError as exc:
             del history[before:]
             return JSONResponse({"error": str(exc), "session_id": session_id}, status_code=502)
