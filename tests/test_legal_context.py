@@ -68,3 +68,42 @@ def test_retrieval_errors_are_reported_not_hidden():
     assert result["status"] == "partial"
     assert result["acts"] == [] and result["court_decisions"] == []
     assert result["errors"]
+
+
+def test_cited_references_from_reason_text():
+    from app.knowledge.legal_context import cited_references
+
+    estonian = "Raie lubatud metsaseaduse § 23 lg 1 ja looduskaitseseaduse § 4 alusel."
+    assert cited_references(estonian) == ["Metsaseadus § 23", "LKS § 4"]
+    english = (
+        "The forest notification complies with the requirements of Section 41 (8¹) of the Forest Act. "
+        "Pursuant to the Nature Conservation Act (§ 55 (6¹)), the destruction of nests is prohibited."
+    )
+    assert cited_references(english) == ["Metsaseadus § 41", "LKS § 55"]
+    assert cited_references("") == []
+
+
+class _FakeRetriever:
+    def __init__(self, sections):
+        self._sections = sections
+
+    def search(self, query, limit=5, in_force_on=None, act=None):
+        return []
+
+    def section(self, act, section, in_force_on=None):
+        return self._sections.get((act, section), [])
+
+
+def test_gather_reads_cited_sections_before_matches():
+    from app.knowledge.legal_context import gather_legal_context
+
+    retriever = _FakeRetriever({
+        ("Metsaseadus", "41"): [{"text": "§ 41. Metsateatis  esitaja  ...", "metadata": {"effective_from": "2026-07-01", "effective_to": "2032-12-31"}, "source": "Metsaseadus — 41"}],
+    })
+    facts = {"type": "LR", "area": "Test", "decision": "Section 41 (8¹) of the Forest Act applies."}
+    legal = gather_legal_context(retriever, facts, None)
+    assert legal["reason_references"] == ["Metsaseadus § 41"]
+    entry = legal["cited_sections"][0]
+    assert entry["passages"][0]["text"] == "§ 41. Metsateatis esitaja ..."
+    assert "in force 2026-07-01 to 2032-12-31" == entry["passages"][0]["in_force"]
+    assert entry["note"] == ""
