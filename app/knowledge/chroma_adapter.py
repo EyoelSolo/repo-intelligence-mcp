@@ -121,6 +121,35 @@ class ChromaRetriever:
         return passages[:wanted]
 
 
+    def section(self, act: str, section: str, *, in_force_on: str | None = None) -> list[dict[str, Any]]:
+        """Chunks of one section of one act, read by its metadata. This is not a similarity search."""
+        if not act or not section:
+            return []
+        where = {"$and": [{"act": {"$eq": act}}, {"section": {"$eq": str(section)}}]}
+        result = self._collection.get(where=where, include=["documents", "metadatas"])
+        documents = result.get("documents") or []
+        metadatas = result.get("metadatas") or []
+        day = _parse_day(in_force_on)
+        passages: list[dict[str, Any]] = []
+        for index, document in enumerate(documents):
+            if not isinstance(document, str) or not document.strip():
+                continue
+            metadata = metadatas[index] if index < len(metadatas) and isinstance(metadatas[index], dict) else {}
+            if day and not _in_force(metadata, day):
+                continue
+            source_parts = [
+                str(metadata[key]).strip()
+                for key in ("act", "section", "title")
+                if metadata.get(key) is not None and str(metadata[key]).strip()
+            ]
+            passages.append({
+                "text": document,
+                "metadata": metadata,
+                "source": " — ".join(source_parts) or "ChromaDB record",
+                "score": None,
+            })
+        return passages
+
 def _parse_day(value: str | None) -> str | None:
     """Validate a YYYY-MM-DD date string; empty input means no date filter."""
     if value is None or not str(value).strip():
