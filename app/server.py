@@ -554,6 +554,7 @@ async def cumulus_permit_legal_context(permit_id: str | None = None, notice_numb
         "type": data.get("type") or data.get("workCode"),
         "area": data.get("area"),
         "decision": data.get("decision_text_excerpt"),
+        "number": number,
     }
 
     def search_local() -> dict:

@@ -3,6 +3,8 @@ other matches, and court rulings. The report is built from the lookup result, no
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 LABELS = {
@@ -33,6 +35,11 @@ LABELS = {
         "case": "case",
         "notes": "Notes",
         "failed_searches": "Some searches failed",
+        "exact_heading": "3. Court rulings that name permit {number}",
+        "document": "Found in document",
+        "no_exact": "No court ruling in the knowledge base names permit {number}.",
+        "not_found_permit": "Permit {number} was not found in the Cumulus permit register. No facts, acts or court rulings are reported for it. Check the number.",
+        "permit_error": "Permit {number} could not be checked: {detail}.",
         "footer": "Permit facts come from the public register. This report shows the text to read; it is not a legal finding.",
     },
     "et": {
@@ -62,6 +69,11 @@ LABELS = {
         "case": "asi",
         "notes": "Märkused",
         "failed_searches": "Osa otsinguid ebaõnnestus",
+        "exact_heading": "3. Kohtulahendid, mis nimetavad luba {number}",
+        "document": "Leitud dokumendist",
+        "no_exact": "Kohtulahendit, mis nimetaks luba {number}, teadmusbaasis ei ole.",
+        "not_found_permit": "Luba {number} ei leitud Cumuluse loaregistrist. Loa andmeid, seadusi ega kohtulahendeid sellele ei esitata. Kontrolli numbrit.",
+        "permit_error": "Luba {number} ei saanud kontrollida: {detail}.",
         "footer": "Loa andmed tulevad avalikust registrist. See aruanne näitab lugemiseks tekste; see ei ole õiguslik hinnang.",
     },
 }
@@ -72,11 +84,30 @@ def _clean(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
+def _permit_state(permit: dict[str, Any]) -> tuple[str, str]:
+    """('found' | 'not_found' | 'error', detail) for a permit lookup envelope."""
+    data = permit.get("data")
+    if permit.get("status") == "ok" and isinstance(data, dict) and data and "error" not in data:
+        return "found", ""
+    detail = _clean(permit.get("error") or permit.get("text") or (json.dumps(data, ensure_ascii=False) if data else ""))
+    if re.search(r"not found|no permit|ei leitud|404", detail, re.IGNORECASE):
+        return "not_found", detail
+    if permit.get("status") == "ok" and not data:
+        return "not_found", ""
+    return "error", detail or str(permit.get("status") or "no answer")
+
+
 def permit_report(payload: dict[str, Any], notice: str, language: str = "en") -> str:
     L = LABELS["et" if language == "et" else "en"]
     permit = payload.get("permit") if isinstance(payload.get("permit"), dict) else {}
     legal = payload.get("legal") if isinstance(payload.get("legal"), dict) else {}
     data = permit.get("data") if isinstance(permit.get("data"), dict) else {}
+    state, detail = _permit_state(permit)
+    if state == "not_found":
+        return L["not_found_permit"].format(number=notice)
+    if state == "error":
+        return L["permit_error"].format(number=notice, detail=detail)
+
     lines = [f"**{L['permit']} {notice}**"]
 
     if permit.get("status") == "ok" and data:
@@ -117,15 +148,18 @@ def permit_report(payload: dict[str, Any], notice: str, language: str = "en") ->
     else:
         lines.append(L["no_other"])
 
-    rulings = legal.get("court_decisions") or []
-    lines += ["", f"**{L['rulings_heading']}**"]
-    if rulings:
-        for ruling in rulings:
-            heading = ruling.get("title") or L["court_decision"]
-            case = f" ({L['case']} {ruling['case_number']})" if ruling.get("case_number") else ""
-            lines.append(f"- {heading}{case}: {_clean(ruling.get('excerpt'))[:300]} ({L['original']})")
+    exact = [item for item in (legal.get("exact_matches") or []) if item.get("kind") == "ruling"]
+    lines += ["", f"**{L['exact_heading'].format(number=notice)}**"]
+    if exact:
+        for item in exact:
+            heading = item.get("title") or L["court_decision"]
+            case = f" ({L['case']} {item['case_number']})" if item.get("case_number") else ""
+            date = f", {item['decision_date']}" if item.get("decision_date") else ""
+            lines.append(f"- {heading}{case}{date}")
+            lines.append(f"  {L['document']}: {item.get('source_file') or 'not recorded'}")
+            lines.append(f"  > {_clean(item.get('excerpt'))} ({L['original']})")
     else:
-        lines.append(L["no_ruling"])
+        lines.append(L["no_exact"].format(number=notice))
 
     notes = []
     if legal.get("version_warning"):

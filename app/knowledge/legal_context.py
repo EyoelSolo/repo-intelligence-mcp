@@ -188,6 +188,38 @@ def _lookup_cited(retriever: Any, decision: str, in_force_on: str | None, errors
     return entries
 
 
+def _exact_matches(retriever: Any, number: str) -> list[dict[str, Any]]:
+    """Passages that contain the permit number as a whole number, with the file they came from."""
+    finder = getattr(retriever, "find_exact", None)
+    if finder is None or not number:
+        return []
+    pattern = re.compile(rf"(?<!\d){re.escape(number)}(?!\d)")
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for passage in finder(number):
+        text = str(passage.get("text") or "")
+        match = pattern.search(text)
+        if not match:
+            continue
+        meta = passage.get("metadata") if isinstance(passage.get("metadata"), dict) else {}
+        excerpt = " ".join(text[max(0, match.start() - 250):match.end() + 250].split())
+        key = (str(meta.get("source_file") or ""), excerpt[:120])
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append({
+            "kind": "ruling" if _is_ruling(meta) else "act",
+            "title": meta.get("title") or "",
+            "act": meta.get("act") or "",
+            "section": meta.get("section") or "",
+            "case_number": meta.get("case_number") or "",
+            "decision_date": meta.get("decision_date") or "",
+            "source_file": meta.get("source_file") or "",
+            "excerpt": excerpt,
+        })
+    return items
+
+
 def gather_legal_context(retriever: Any, facts: dict[str, Any], in_force_on: str | None = None) -> dict[str, Any]:
     """Read the sections the reason cites, then run the notice's queries. ``in_force_on`` is the approval date."""
     decision = " ".join(str(facts.get("decision") or "").split())
@@ -196,6 +228,11 @@ def gather_legal_context(retriever: Any, facts: dict[str, Any], in_force_on: str
     errors: list[str] = []
     cited = _lookup_cited(retriever, decision, in_force_on, errors)
     _collect(retriever, queries, in_force_on, groups, errors)
+    try:
+        exact = _exact_matches(retriever, str(facts.get("number") or "").strip())
+    except Exception as exc:
+        exact = []
+        errors.append(f"exact number search: {type(exc).__name__}")
 
     version_warning = ""
     if in_force_on and not groups["acts"]["items"]:
@@ -218,6 +255,7 @@ def gather_legal_context(retriever: Any, facts: dict[str, Any], in_force_on: str
         "status": "partial" if errors else "ok",
         "reason_references": [entry["label"] for entry in cited],
         "cited_sections": cited,
+        "exact_matches": exact,
         "in_force_on": in_force_on or "",
         "version_warning": version_warning,
         "searched_queries": queries,

@@ -31,6 +31,8 @@
   .bubble.qwen { align-self: flex-start; background: var(--soft); border: 1px solid var(--line); }
   .bubble.error { align-self: flex-start; background: #fbeaea; color: var(--bad); border: 1px solid #e4bcbc; }
   .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .stamp { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .bubble.user .stamp { color: var(--accent-ink); opacity: .75; }
   .empty { color: var(--muted); text-align: center; margin: auto; }
   #chat-form { display: flex; gap: 8px; margin-top: 12px; }
   #chat-input { flex: 1; min-height: 52px; max-height: 180px; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; background: var(--panel); }
@@ -205,6 +207,15 @@
   }
 
   // ---- chat ----
+  // Local time at which a message was sent or its answer arrived, shown under the bubble.
+  function stamp(el) {
+    el.querySelector(':scope > .stamp')?.remove();
+    const t = document.createElement('div');
+    t.className = 'stamp';
+    t.textContent = new Date().toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+    el.appendChild(t);
+  }
+
   function addBubble(text, cls, meta) {
     $('#empty-note')?.remove();
     const wrap = document.createElement('div');
@@ -216,6 +227,7 @@
       m.textContent = meta;
       wrap.appendChild(m);
     }
+    stamp(wrap);
     const box = $('#messages');
     box.appendChild(wrap);
     box.scrollTop = box.scrollHeight;
@@ -252,6 +264,7 @@
       pending.className = 'bubble error';
       pending.textContent = 'Could not reach the local server. Is it still running?';
     } finally {
+      stamp(pending);
       busy = false;
       $('#send-btn').disabled = false;
       $('#chat-input').focus();

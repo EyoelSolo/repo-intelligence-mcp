@@ -150,6 +150,21 @@ class ChromaRetriever:
             })
         return passages
 
+    def find_exact(self, text: str) -> list[dict[str, Any]]:
+        """Chunks whose stored text contains this string. Exact text search, not similarity."""
+        if not text or not text.strip():
+            return []
+        result = self._collection.get(where_document={"$contains": text.strip()}, include=["documents", "metadatas"])
+        documents = result.get("documents") or []
+        metadatas = result.get("metadatas") or []
+        passages: list[dict[str, Any]] = []
+        for index, document in enumerate(documents):
+            if not isinstance(document, str) or not document.strip():
+                continue
+            metadata = metadatas[index] if index < len(metadatas) and isinstance(metadatas[index], dict) else {}
+            passages.append({"text": document, "metadata": metadata, "source": metadata.get("source_file") or "", "score": None})
+        return passages
+
 def _parse_day(value: str | None) -> str | None:
     """Validate a YYYY-MM-DD date string; empty input means no date filter."""
     if value is None or not str(value).strip():
